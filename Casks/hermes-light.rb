@@ -1,6 +1,6 @@
 cask "hermes-light" do
-  version "1.0.7"
-  sha256 "42b1488cae4202c668c406bc43afea21a0d6dcf76bbf1958057a4a308c708095"
+  version "1.0.8"
+  sha256 "a2c179065fd45a145920afc38c3e3e76d64e0c39f682bd908f65943d543796ea"
 
   url "https://github.com/Castor6/hermes-desktop-light/releases/download/v#{version}/HermesLight-v#{version}-arm64-adhoc.zip"
   name "Hermes Light"
