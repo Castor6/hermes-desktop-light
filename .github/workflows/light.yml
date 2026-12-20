@@ -1,0 +1,96 @@
+name: Hermes Light
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: light-stable
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/NousResearch/hermes-agent/releases/latest --jq '.tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null; then
+            echo "Already built $tag"
+          else
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+  build:
+    needs: check
+    if: needs.check.outputs.tag != ''
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Fetch upstream stable release
+        run: |
+          test "$(uname -m)" = arm64
+          git clone --depth 1 --branch "$TAG" https://github.com/NousResearch/hermes-agent.git upstream
+          cd upstream
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          git log -1 --oneline
+      - name: Package remote-only desktop
+        working-directory: upstream
+        run: python3 scripts/bundles/desktop.py --tag="$TAG" --variant=light
+      - name: Verify and stage
+        run: |
+          set -euo pipefail
+          mkdir dist
+          cd upstream/apps/desktop/release
+          archives=(*.zip)
+          images=(*.dmg)
+          test "${#archives[@]}" = 1 && test "${#images[@]}" = 1 || exit 1
+          ditto -x -k "${archives[0]}" "$RUNNER_TEMP/check"
+          apps=("$RUNNER_TEMP/check/"*.app)
+          app="${apps[0]}"
+          test -d "$app/Contents/Resources"
+          [[ "$app" == *Light*.app ]]
+          test -z "$(find "$app" \( -name agent-payload -o -name Python.framework -o -name python3 \) -print)"
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 "$app/Contents/MacOS/$exe"
+          hdiutil verify "${images[0]}"
+          cp "${archives[0]}" "${images[0]}" "$GITHUB_WORKSPACE/dist/"
+          cp "$GITHUB_WORKSPACE/upstream/LICENSE" "$GITHUB_WORKSPACE/dist/LICENSE.txt"
+          git rev-parse HEAD > "$GITHUB_WORKSPACE/dist/SOURCE.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: light
+          path: dist/
+          retention-days: 2
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: light
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.zip *.dmg > SHA256SUMS.txt
+          sha=$(cat SOURCE.txt)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Hermes Light $TAG · macOS arm64" \
+            --notes "Unofficial remote-only build for Apple Silicon. No Developer ID signing or Apple notarization. Manual updates. [Upstream source](https://github.com/NousResearch/hermes-agent/tree/$sha)." \
+            *.zip *.dmg LICENSE.txt SOURCE.txt SHA256SUMS.txt
