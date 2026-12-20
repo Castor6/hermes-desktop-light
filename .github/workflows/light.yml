@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.check.outputs.tag }}
+      stable: ${{ steps.check.outputs.stable }}
+      sign: ${{ steps.check.outputs.sign }}
     steps:
       - id: check
         env:
@@ -21,9 +23,14 @@ jobs:
           set -euo pipefail
           tag=$(gh api repos/NousResearch/hermes-agent/releases/latest --jq '.tag_name')
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null; then
+          echo "stable=$tag" >> "$GITHUB_OUTPUT"
+          if assets=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); then
             echo "Already built $tag"
+            if ! grep -Fxq "HermesLight-$tag-arm64-adhoc.zip" <<< "$assets"; then
+              echo "sign=yes" >> "$GITHUB_OUTPUT"
+            fi
           else
+            echo "sign=yes" >> "$GITHUB_OUTPUT"
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
           fi
   build:
@@ -103,3 +110,75 @@ jobs:
             --title "Hermes Light $TAG · macOS arm64" \
             --notes "Unofficial remote-only build for Apple Silicon. No Developer ID signing or Apple notarization. Manual updates. [Upstream source](https://github.com/NousResearch/hermes-agent/tree/$sha)." \
             *.zip *.dmg LICENSE.txt SOURCE.txt SHA256SUMS.txt
+  sign:
+    needs: [check, publish]
+    if: >-
+      always() && !cancelled() && needs.check.outputs.sign == 'yes' &&
+      (needs.publish.result == 'success' || needs.check.outputs.tag == '')
+    runs-on: macos-15
+    env:
+      TAG: ${{ needs.check.outputs.stable }}
+    steps:
+      - name: Download and verify original release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.zip' -p SHA256SUMS.txt
+          grep -E '  [a-zA-Z0-9._-]+\.zip$' SHA256SUMS.txt | shasum -a 256 -c -
+      - name: Ad-hoc sign and verify the repacked app
+        run: |
+          set -euo pipefail
+          ditto -x -k *.zip unpack
+          app="Hermes Light.app"
+          codesign --force --deep --sign - "unpack/$app"
+          archive="HermesLight-$TAG-arm64-adhoc.zip"
+          ditto -c -k --keepParent "unpack/$app" "$archive"
+          ditto -x -k "$archive" verify
+          codesign --verify --deep --strict "verify/$app"
+          shasum -a 256 "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cask
+          path: '*-adhoc.zip*'
+          retention-days: 2
+  cask:
+    needs: [check, sign]
+    if: >-
+      always() && !cancelled() && needs.check.result == 'success' &&
+      (needs.sign.result == 'success' || needs.check.outputs.sign != 'yes')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.check.outputs.stable }}
+    steps:
+      - uses: actions/download-artifact@v7
+        if: needs.sign.result == 'success'
+        with:
+          name: cask
+      - name: Publish Homebrew package and update the tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="HermesLight-$TAG-arm64-adhoc.zip"
+          if [[ -f "$archive" ]]; then
+            sha256sum -c "$archive.sha256"
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "$archive" "$archive.sha256"
+          fi
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$archive\") | .digest")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          file="repos/$GITHUB_REPOSITORY/contents/Casks/hermes-light.rb"
+          args=()
+          if prior=$(gh api "$file" --jq .sha); then
+            args=(-f sha="$prior")
+            gh api "$file" --jq .content | base64 -d > old.rb
+          else
+            gh api "repos/$GITHUB_REPOSITORY/contents/cask.template" --jq .content | base64 -d > old.rb
+          fi
+          sed -E "s/^  version .*/  version \"${TAG#v}\"/; s/^  sha256 .*/  sha256 \"${digest#sha256:}\"/" old.rb > new.rb
+          if ! cmp -s old.rb new.rb; then
+            gh api --silent -X PUT "$file" "${args[@]}" -f content="$(base64 -w0 new.rb)" \
+              -f message="chore: update Hermes Light cask to $TAG"
+          fi
