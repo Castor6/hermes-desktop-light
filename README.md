@@ -1,5 +1,7 @@
 # Hermes Light for Apple Silicon
 
+**English** · [简体中文](README.zh-CN.md)
+
 Unofficial macOS builds of [Hermes Agent](https://github.com/NousResearch/hermes-agent) using the upstream `light` variant. Connect to a remote machine without bundling a local agent or Python runtime. This project is independent of Nous Research.
 
 [Latest download](../../releases/latest) · [Build history](../../actions/workflows/light.yml)
