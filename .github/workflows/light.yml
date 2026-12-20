@@ -48,7 +48,7 @@ jobs:
           [[ "$claim" =~ ^rc\.[0-9]+-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "RELEASE_CLAIM_TAG=$claim" >> "$GITHUB_ENV"
           echo "RELEASE_CLAIM_OBJECT=$(git rev-parse "refs/tags/$claim")" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Package remote-only desktop
@@ -69,12 +69,12 @@ jobs:
           [[ "$app" == *Light*.app ]]
           test -z "$(find "$app" \( -name agent-payload -o -name Python.framework -o -name python3 \) -print)"
           exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
-          lipo -verify_arch arm64 "$app/Contents/MacOS/$exe"
+          lipo "$app/Contents/MacOS/$exe" -verify_arch arm64
           hdiutil verify "${images[0]}"
           cp "${archives[0]}" "${images[0]}" "$GITHUB_WORKSPACE/dist/"
           cp "$GITHUB_WORKSPACE/upstream/LICENSE" "$GITHUB_WORKSPACE/dist/LICENSE.txt"
           git rev-parse HEAD > "$GITHUB_WORKSPACE/dist/SOURCE.txt"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: light
           path: dist/
@@ -85,7 +85,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: light
           path: dist
