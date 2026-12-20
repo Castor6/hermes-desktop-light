@@ -42,6 +42,15 @@ jobs:
           cd upstream
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
           git log -1 --oneline
+          # The stable builder uses the matching annotated release candidate for its timestamp.
+          git fetch --depth=1 origin "refs/tags/rc.*-$TAG:refs/tags/rc.*-$TAG"
+          claim=$(git tag --points-at HEAD --sort=-version:refname --list "rc.*-$TAG" | sed -n '1p')
+          [[ "$claim" =~ ^rc\.[0-9]+-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "RELEASE_CLAIM_TAG=$claim" >> "$GITHUB_ENV"
+          echo "RELEASE_CLAIM_OBJECT=$(git rev-parse "refs/tags/$claim")" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Package remote-only desktop
         working-directory: upstream
         run: python3 scripts/bundles/desktop.py --tag="$TAG" --variant=light
